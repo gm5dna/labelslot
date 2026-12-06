@@ -121,7 +121,7 @@ Yes. Choose `6x4` in the app, or run `labelslot --target 6x4 label.pdf -o out.pd
 labelslot can't cut the label out of an integrated PDF. Download the label-only version from Click & Drop instead.
 
 **Why does it say detection failed, or that the label is too large?**
-labelslot finds the label by measuring where the ink is on the page. Stray marks near the label, a scanned page or an unusual PDF can make the measurement bigger than the label really is. Set **Assume position** in the app (`--assume-position N` on the command line) to skip measuring. labelslot then treats the label as sitting where position N of the chosen sheet would be; for an eBay label that is usually 1. On the command line you can also try a different measuring resolution with `--dpi N`.
+labelslot finds the label by measuring where the ink is on the page. Stray marks near the label, a scanned page or an unusual PDF can make the measurement bigger than the label really is. Set **Assume position** in the app (`--assume-position N` on the command line) to skip measuring. labelslot then treats the label as sitting where position N of the chosen sheet would be; for an eBay label that is usually 1. Anything outside that position's box (plus 1 mm) is dropped, not drawn. On the command line you can also try a different measuring resolution with `--dpi N`.
 
 **Why won't it scale my label to fit?**
 Shrinking the label also shrinks its barcode and datamatrix, and a 203 dpi thermal print head can only print a datamatrix module so small before it stops scanning. **Allow scale** (`--allow-scale`) is there for edge cases. It tells you the scale factor it used, and a shrunk label that looks fine on screen may still fail to scan once printed.

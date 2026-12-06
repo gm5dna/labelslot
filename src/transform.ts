@@ -21,13 +21,23 @@ export function addOutputPage(doc: PDFDocument, sheet: Sheet, rotate: 0 | 90): P
  * Embed page `pageIndex` of `src` into `page` and draw it with `1 0 0 1 tx ty cm` from
  * geometry.pdfTranslation(). If placement.scale !== 1 (only possible via --allow-scale) the
  * XObject is drawn with that scale and the caller has already warned.
- * srcBox is the source page MediaBox in mm (from measure()).
+ * srcBox is the source page MediaBox in mm (from measure()); bbox is the measured (or assumed) ink bounds relative to its origin.
  */
-export async function placePage(page: PDFPage, src: PDFDocument, pageIndex: number, placement: Placement, srcBox: Box): Promise<void> {
+export async function placePage(page: PDFPage, src: PDFDocument, pageIndex: number, placement: Placement, srcBox: Box, bbox: Box): Promise<void> {
   // pdf-lib's default embed matrix subtracts the source MediaBox origin ([1 0 0 1 -x -y]),
   // but geometry.pdfTranslation() already accounts for that origin itself. Force identity so
   // the two don't both subtract it (and Non-negotiable 1 requires an identity Matrix anyway).
-  const embedded = await page.doc.embedPage(src.getPage(pageIndex), undefined, [1, 0, 0, 1, 0, 0]);
+  // Clip the form to the label's bbox (+1mm) so an opaque full-page background cannot paint
+  // over labels already drawn on this output page. The content stream is still verbatim.
+  const m = 1;
+  const top = srcBox.y + srcBox.h; // source PDF y of the page's top edge, in mm
+  const boundingBox = {
+    left: pt(srcBox.x + bbox.x - m),
+    right: pt(srcBox.x + bbox.x + bbox.w + m),
+    top: pt(top - (bbox.y - m)),
+    bottom: pt(top - (bbox.y + bbox.h + m)),
+  };
+  const embedded = await page.doc.embedPage(src.getPage(pageIndex), boundingBox, [1, 0, 0, 1, 0, 0]);
   const size = page.getSize();
   const { tx, ty } = pdfTranslation(placement, srcBox, { w: mm(size.width), h: mm(size.height) });
   page.drawPage(embedded, { x: tx, y: ty, xScale: placement.scale, yScale: placement.scale });

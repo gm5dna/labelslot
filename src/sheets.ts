@@ -62,12 +62,22 @@ export function validateSheets(json: unknown): Sheet[] {
     const marginTop = s.marginTop as number;
     const gapX = s.gapX as number;
     const gapY = s.gapY as number;
-    const totalW = marginLeft * 2 + cols * lbl.w + (cols - 1) * gapX;
-    const totalH = marginTop * 2 + rows * lbl.h + (rows - 1) * gapY;
-    if (totalW > page.w + 1e-6 || totalH > page.h + 1e-6) {
+    const totalW = marginLeft + cols * lbl.w + (cols - 1) * gapX;
+    const totalH = marginTop + rows * lbl.h + (rows - 1) * gapY;
+    if (totalW > page.w + 1e-3 || totalH > page.h + 1e-3) {
       throw new Error(`${where}: label grid (${totalW}mm x ${totalH}mm) does not fit the page (${page.w}mm x ${page.h}mm)`);
     }
   });
+
+  const seen = new Map<string, string>();
+  for (const s of sheets as Sheet[]) {
+    for (const name of [s.id, ...s.aliases]) {
+      const key = name.toLowerCase();
+      const owner = seen.get(key);
+      if (owner !== undefined) throw new Error(`sheet "${s.id}": "${name}" duplicates an id or alias of sheet "${owner}"`);
+      seen.set(key, s.id);
+    }
+  }
 
   return sheets as Sheet[];
 }

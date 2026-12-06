@@ -297,3 +297,20 @@ test('place + pdfTranslation round-trip: allowScale on 6x4 with a 110x160 bbox',
   close(outXmm, expectedX, 'x', 1e-6);
   close(outYmm, expectedY, 'y', 1e-6);
 });
+
+test('place: --allow-scale on a single-label target picks the orientation needing least shrink', () => {
+  const p = place({ x: 0, y: 0, w: 160, h: 110 }, sixByFour, 1, { allowScale: true });
+  assert.equal(p.rotate, 90);
+  close(p.scale, Math.min(152.4 / 160, 101.6 / 110), 'scale');
+  assert.ok(p.scale > 0.92);
+  assert.equal(place({ x: 0, y: 0, w: 110, h: 160 }, sixByFour, 1, { allowScale: true }).rotate, 0);
+});
+
+test('place: nudge under rotation is converted into drawn space', () => {
+  const bbox: Box = { x: 10, y: 10, w: 150, h: 100 };
+  const base = place(bbox, sixByFour, 1);
+  const n = place(bbox, sixByFour, 1, { nudge: { x: 2, y: 3 } });
+  assert.equal(base.rotate, 90);
+  close(n.dx, base.dx + 3, 'dx += nudge.y');
+  close(n.dy, base.dy - 2, 'dy -= nudge.x');
+});

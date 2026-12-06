@@ -159,3 +159,13 @@ test('output path equal to input exits 1 and leaves the input untouched', async 
   const stillThere = await readFile(inPath);
   assert.deepEqual(new Uint8Array(stillThere), new Uint8Array(original));
 });
+
+test('--dpi must be positive', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'labelslot-dpi-'));
+  await writeFile(join(dir, 'in.pdf'), await makeLabelPdf());
+  for (const bad of ['0', '-5']) {
+    const { code, stderr } = await runMain(['--sheet', 'll04', `--dpi=${bad}`, '-o', join(dir, 'out.pdf'), join(dir, 'in.pdf')]);
+    assert.equal(code, 1);
+    assert.match(stderr, /--dpi must be greater than 0/);
+  }
+});

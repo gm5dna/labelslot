@@ -143,7 +143,14 @@ export function place(bbox: Box, sheet: Sheet, pos: number, opts: PlaceOptions =
   let effectiveTarget = target;
   let scale = 1;
 
-  if (!fitsNormal && fitsRotated) {
+  if (!fitsNormal && !fitsRotated && canRotate && opts.allowScale) {
+    // Single-label target that fits neither way: shrink along whichever orientation needs
+    // the least shrink (larger scale).
+    const turned = Math.min(target.h / bbox.w, target.w / bbox.h);
+    if (turned > Math.min(target.w / bbox.w, target.h / bbox.h)) rotate = 90;
+  }
+
+  if (rotate === 90 || (!fitsNormal && fitsRotated)) {
     rotate = 90;
     // Transpose the target box into the drawn (swapped) page space. Under /Rotate 90 a
     // displayed box (X, Y, w, h) sits in the drawn page at x' = Y, y' = sheet.page.w - X - w
@@ -151,7 +158,8 @@ export function place(bbox: Box, sheet: Sheet, pos: number, opts: PlaceOptions =
     // asymmetric horizontal margins).
     effectiveTarget = { x: target.y, y: sheet.page.w - target.x - target.w, w: target.h, h: target.w };
     warnings.push(ROTATE_WARNING);
-  } else if (!fitsNormal && !fitsRotated) {
+  }
+  if (!fitsNormal && !fitsRotated) {
     if (!opts.allowScale) {
       throw new PlacementError(
         `Measured bbox ${bbox.w.toFixed(1)}x${bbox.h.toFixed(1)}mm does not fit label ` +
@@ -159,7 +167,7 @@ export function place(bbox: Box, sheet: Sheet, pos: number, opts: PlaceOptions =
           'either orientation. Use --allow-scale to shrink, or check detection with --assume-position.',
       );
     }
-    scale = Math.min(sheet.label.w / bbox.w, sheet.label.h / bbox.h);
+    scale = Math.min(effectiveTarget.w / bbox.w, effectiveTarget.h / bbox.h);
     warnings.push(scaleWarning(scale));
   }
 
@@ -175,8 +183,15 @@ export function place(bbox: Box, sheet: Sheet, pos: number, opts: PlaceOptions =
     dy = effectiveTarget.y + (effectiveTarget.h - scaledH) / 2 - scale * bbox.y;
   }
 
-  dx += nudge.x;
-  dy += nudge.y;
+  // Under /Rotate 90 (clockwise) displayed X = H' - y' and displayed Y = x' in the drawn
+  // space, so a displayed +x is -y' and a displayed +y is +x'.
+  if (rotate === 90) {
+    dx += nudge.y;
+    dy -= nudge.x;
+  } else {
+    dx += nudge.x;
+    dy += nudge.y;
+  }
 
   return { dx, dy, rotate, scale, warnings };
 }
