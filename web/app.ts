@@ -101,6 +101,7 @@ const nudgeYInput = el<HTMLInputElement>('nudge-y');
 const alignSelect = el<HTMLSelectElement>('align-select');
 const fileInput = el<HTMLInputElement>('file-input');
 const fileListEl = el<HTMLUListElement>('file-list');
+const fileNote = el<HTMLParagraphElement>('file-note');
 const errorBanner = el<HTMLDivElement>('error-banner');
 const noticeBanner = el<HTMLDivElement>('notice-banner');
 const saveBtn = el<HTMLButtonElement>('save-btn');
@@ -365,6 +366,7 @@ window.addEventListener('drop', (e) => {
 
 async function addFiles(fileList: FileList): Promise<void> {
   const errors: string[] = [];
+  const skipped: string[] = [];
   let added = false;
   for (const file of Array.from(fileList)) {
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
@@ -372,7 +374,7 @@ async function addFiles(fileList: FileList): Promise<void> {
       continue;
     }
     if (files.some((f) => f.name === file.name && f.bytes.length === file.size)) {
-      errors.push(`${file.name}: already in the list, skipped.`);
+      skipped.push(file.name);
       continue;
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -390,10 +392,13 @@ async function addFiles(fileList: FileList): Promise<void> {
   }
   renderFileList();
   renderGrid();
+  fileNote.textContent = skipped.length ? `Already added: ${skipped.join(', ')}.` : '';
+  fileNote.hidden = skipped.length === 0;
   if (errors.length > 0) showBanner('error', errors.join('\n'));
 }
 
 function renderFileList(): void {
+  fileNote.hidden = true;
   fileListEl.textContent = '';
   files.forEach((f, index) => {
     const li = document.createElement('li');
