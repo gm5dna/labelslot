@@ -34,7 +34,7 @@
 
       <section class="step" aria-labelledby="s3-h">
         <h2 id="s3-h"><span class="num">3</span> Add your label PDFs</h2>
-        <div id="drop-zone" class="drop-zone">
+        <div class="drop-zone">
           <p class="drop-title">Drop label PDFs here</p>
           <button type="button" id="add-pdfs-btn" class="btn">Choose PDF…</button>
           <input type="file" id="file-input" accept="application/pdf,.pdf" multiple hidden />
@@ -93,7 +93,7 @@
         </div>
         <div id="preview-pages" hidden></div>
       </div>
-      <p class="hint" id="preview-status" aria-live="off">&nbsp;</p>
+      <p class="hint" id="preview-status" aria-live="polite">&nbsp;</p>
       <div class="save-row">
         <button type="button" id="save-btn" class="btn btn-primary" disabled>Save PDF</button>
         <p id="print-note" class="print-note"></p>

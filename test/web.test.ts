@@ -1,7 +1,7 @@
 // DOM-free tests for the web UI's pure used-position logic (web/used.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextUsed, firstUnused, toggleUsed, willFill, formatPositions, savedSummary, sheetOptionLabel, sizeInInches, isDetectionFailure, cliToUi } from '../web/used.ts';
+import { nextUsed, firstUnused, toggleUsed, willFill, formatPositions, savedSummary, sheetOptionLabel, sizeInInches, isDetectionFailure, isNoFreePosition, cliToUi } from '../web/used.ts';
 import { BUILTIN_SHEETS, findSheet } from '../src/sheets.ts';
 import type { PageReport } from '../src/pipeline.ts';
 
@@ -94,7 +94,7 @@ test('savedSummary', () => {
 });
 
 test('sheetOptionLabel leads with vendor names and shows no ids', () => {
-  assert.equal(sheetOptionLabel(findSheet('ll04')), 'Label Planet LP4/99 / Avery L7169 — 4 per A4 sheet');
+  assert.equal(sheetOptionLabel(findSheet('ll04')), 'Label Planet LP4/99 / Avery L7169 — 4 per sheet');
   for (const s of BUILTIN_SHEETS) assert.ok(!sheetOptionLabel(s).startsWith(`${s.id} `));
   assert.equal(sizeInInches(findSheet('6x4')), '4×6 in');
 });
@@ -110,4 +110,14 @@ test('cliToUi removes CLI wording and names the file', () => {
   assert.doesNotMatch(ui, /--|ll04|input 2/);
   assert.doesNotMatch(cliToUi('x --sheet --target --pos --used --nudge --dpi', []), /--/);
   assert.doesNotMatch(cliToUi('(sheet "ll04", position 2) --assume-position', []), /ll04|--/);
+});
+
+test('full sheet: willFill finds nothing; run()\'s no-free-position error is recognised', () => {
+  assert.equal(willFill(new Set([1, 2, 3, 4]), 4, 1).length, 0);
+  assert.ok(isNoFreePosition('No free position at or after 1 on this sheet (all marked used). Load a fresh sheet.'));
+  assert.ok(!isNoFreePosition('input 1, page 1: page is blank'));
+});
+
+test('unlabelled grid: with no files nothing is highlighted', () => {
+  assert.deepEqual(willFill(new Set(), 4, 0), []);
 });

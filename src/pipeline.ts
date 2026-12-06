@@ -1,6 +1,6 @@
 // Bytes in, bytes out. Every page of every input is a label. Browser-safe: no node: imports,
 // no paths. The CLI and the web UI both call run().
-import { PDFDocument, type PDFPage } from '@cantoo/pdf-lib';
+import { PDFDocument, PDFName, PDFNumber, type PDFPage } from '@cantoo/pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { classify, labelBox, mm, place, PlacementError, type Align, type Box, type Placement, type Sheet } from './geometry.ts';
 import { measurePage, type CreateCanvas } from './measure.ts';
@@ -54,13 +54,25 @@ export async function run(inputs: Uint8Array[], opts: RunOptions): Promise<{ pdf
   const report: PageReport[] = [];
 
   let pos = opts.pos ?? 1;
+  if (!Number.isInteger(pos) || pos < 1 || pos > capacity) {
+    throw new LabelslotError(`start position ${pos} is outside 1..${capacity} for sheet "${sheet.id}"`);
+  }
   const skip = new Set(opts.skip);
   let outputPageIndex = -1;
   let currentPage: PDFPage | undefined;
 
   for (let inputIndex = 0; inputIndex < inputs.length; inputIndex++) {
     const bytes = inputs[inputIndex];
-    const srcDoc = await PDFDocument.load(bytes);
+    let srcDoc: PDFDocument;
+    try {
+      // An empty user password opens most "encrypted" PDFs; never ignoreEncryption.
+      srcDoc = await PDFDocument.load(bytes, { password: '' });
+    } catch (err) {
+      if (/encrypt|password/i.test(`${(err as Error)?.name} ${(err as Error)?.message}`)) {
+        throw new LabelslotError(`input ${inputIndex + 1} is password-protected or encrypted; remove the password and retry`);
+      }
+      throw err;
+    }
     const srcPages = srcDoc.getPages();
 
     // Load the pdf.js document at most once per input, only when measurement needs it
@@ -76,9 +88,13 @@ export async function run(inputs: Uint8Array[], opts: RunOptions): Promise<{ pdf
         const prefix = `input ${inputIndex + 1}, page ${pageIndex + 1}`;
         const srcPage = srcPages[pageIndex];
 
-        const rotation = srcPage.getRotation().angle;
+        const rotation = ((srcPage.getRotation().angle % 360) + 360) % 360;
         if (rotation !== 0) {
           throw new LabelslotError(`${prefix}: page rotation is ${rotation} degrees; only /Rotate 0 is supported`);
+        }
+        const userUnit = srcPage.node.lookup(PDFName.of('UserUnit'));
+        if (userUnit instanceof PDFNumber && userUnit.asNumber() !== 1) {
+          throw new LabelslotError(`${prefix}: /UserUnit is ${userUnit.asNumber()}; only the default of 1 is supported`);
         }
         const mediaBox = srcPage.getMediaBox();
         const cropBox = srcPage.getCropBox();
@@ -122,7 +138,12 @@ export async function run(inputs: Uint8Array[], opts: RunOptions): Promise<{ pdf
 
         while (outputPageIndex <= 0 && skip.has(pos)) pos++;
         let needNewPage = outputPageIndex === -1;
-        if (outputPageIndex !== -1 && pos > capacity) {
+        if (pos > capacity) {
+          if (outputPageIndex === -1) {
+            throw new LabelslotError(
+              `No free position at or after ${opts.pos ?? 1} on this sheet (all marked used). Load a fresh sheet.`,
+            );
+          }
           pos = 1;
           needNewPage = true;
         }
@@ -140,7 +161,7 @@ export async function run(inputs: Uint8Array[], opts: RunOptions): Promise<{ pdf
           outputPageIndex++;
         }
 
-        await placePage(currentPage!, srcDoc, pageIndex, placement, srcBox);
+        await placePage(currentPage!, srcDoc, pageIndex, placement, srcBox, bbox);
 
         report.push({ input: inputIndex, page: pageIndex, bbox, placement, outputPage: outputPageIndex, position: pos });
         pos++;

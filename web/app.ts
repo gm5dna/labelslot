@@ -10,13 +10,13 @@ import { run, type PageReport } from '../src/pipeline.ts';
 import { calibrationPage } from '../src/transform.ts';
 import {
   nextUsed,
-  firstUnused,
   toggleUsed,
   willFill,
   savedSummary,
   sheetOptionLabel,
   sizeInInches,
   isDetectionFailure,
+  isNoFreePosition,
   cliToUi,
 } from './used.ts';
 
@@ -110,8 +110,7 @@ const previewHint = el<HTMLDivElement>('preview-hint');
 const previewPages = el<HTMLDivElement>('preview-pages');
 const previewStatus = el<HTMLParagraphElement>('preview-status');
 
-const HINT_EMPTY =
-  '<p><strong>Your preview appears here.</strong></p><p>Add your label PDFs in step 3. The label is moved onto the first free position without being resized.</p>';
+const HINT_EMPTY = previewHint.innerHTML; // initial text lives in index.html
 const HINT_ERROR = '<p><strong>No preview yet.</strong></p><p>Fix the problem above and the preview will update.</p>';
 
 // ---- sheet select (grouped, vendor names first) ----
@@ -169,7 +168,7 @@ function renderGrid(focusPos?: number): void {
   gridSvg.setAttribute('viewBox', `0 0 ${currentSheet.page.w} ${currentSheet.page.h}`);
   gridSvg.appendChild(svgEl('rect', { x: 0, y: 0, width: currentSheet.page.w, height: currentSheet.page.h }, 'sheet-page'));
 
-  const labels = Math.max(1, totalPages());
+  const labels = totalPages();
   const fills = willFill(usedPositions, count, labels);
   for (let pos = 1; pos <= count; pos++) {
     const box = labelBox(currentSheet, pos);
@@ -179,7 +178,7 @@ function renderGrid(focusPos?: number): void {
     if (isUsed) rect.classList.add('used');
     if (fillIdx >= 0) rect.classList.add('fills');
     rect.setAttribute('aria-checked', String(isUsed));
-    rect.setAttribute('aria-label', `Label ${pos} used`);
+    rect.setAttribute('aria-label', `Label ${pos}`);
     const toggle = (): void => {
       usedPositions = toggleUsed(usedPositions, pos);
       saveUsed(currentSheet.id, usedPositions);
@@ -480,7 +479,7 @@ function rerunNow(): void {
 // ---- preview: render each output page and overlay the sheet's label boundaries ----
 const PREVIEW_DPI = 96;
 
-async function renderPreview(pdfBytes: Uint8Array, sheet: Sheet): Promise<void> {
+async function renderPreview(pdfBytes: Uint8Array, sheet: Sheet, seq: number): Promise<void> {
   const frag = document.createDocumentFragment();
   const loadingTask = getDocument({ data: pdfBytes.slice() });
   const doc = await loadingTask.promise;
@@ -520,6 +519,7 @@ async function renderPreview(pdfBytes: Uint8Array, sheet: Sheet): Promise<void> 
   } finally {
     await loadingTask.destroy();
   }
+  if (seq !== changeSeq) return; // a newer change arrived while rendering: leave the current preview alone
   previewPages.replaceChildren(frag);
   previewHint.hidden = true;
   previewPages.hidden = false;
@@ -536,7 +536,7 @@ async function doRun(): Promise<void> {
   const count = sheetCount(currentSheet);
   const inputNames = files.map((f) => f.name);
 
-  if (count > 1 && usedPositions.size >= count) {
+  if (willFill(usedPositions, count, 1).length === 0) {
     showEmpty('error');
     previewStatus.innerHTML = '&nbsp;';
     showBanner('error', 'Every label on this sheet is marked as used.', [{ label: 'New sheet', run: newSheet }]);
@@ -562,7 +562,7 @@ async function doRun(): Promise<void> {
       },
     );
     if (seq !== changeSeq) return;
-    await renderPreview(pdf, runSheet);
+    await renderPreview(pdf, runSheet, seq);
     if (seq !== changeSeq) return;
     result = { pdf, report, sheet: runSheet, usedBefore };
     hideBanners();
@@ -573,12 +573,12 @@ async function doRun(): Promise<void> {
     if (seq !== changeSeq) return;
     const raw = err instanceof Error ? err.message : String(err);
     const actions: Action[] = [];
+    if (isNoFreePosition(raw)) actions.push({ label: 'New sheet', run: newSheet });
     if (isDetectionFailure(raw)) {
-      const pos = firstUnused(usedBefore, count);
       actions.push({
-        label: `Retry, treating the label as position ${pos}`,
+        label: 'Retry, treating the label as if it sits top-left',
         run: () => {
-          assumePosition = pos;
+          assumePosition = 1; // where the label sits on the SOURCE page (eBay: position 1)
           rerunNow();
         },
       });
@@ -616,7 +616,7 @@ function showNotices(report: PageReport[]): void {
     actions.push({ label: "Don't shrink", run: () => { allowScale = false; rerunNow(); } });
   }
   if (assumePosition !== undefined) {
-    parts.push(`Detection skipped: the label is being treated as sitting at position ${assumePosition}.`);
+    parts.push('Detection skipped: the label is being treated as sitting top-left on its page.');
     actions.push({ label: 'Measure normally', run: () => { assumePosition = undefined; rerunNow(); } });
   }
   parts.push(...other);

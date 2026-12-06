@@ -67,13 +67,12 @@ export function savedSummary(before: Set<number>, after: Set<number>, count: num
   return `Saved. ${word} ${formatPositions(added)} marked used; ${count - after.size} left on this sheet.`;
 }
 
-/** "Label Planet LP4/99 / Avery L7169 — 4 per A4 sheet". No internal ids. */
+/** "Label Planet LP4/99 / Avery L7169 — 4 per sheet". No internal ids. */
 export function sheetOptionLabel(sheet: Sheet): string {
   const vendors = sheet.name.replace(/\s*\(.*\)\s*$/, '').replace(/, /g, ' / ');
   const count = sheet.cols * sheet.rows;
   if (count === 1) return `${vendors} — ${sheet.label.w} × ${sheet.label.h} mm`;
-  const a4 = sheet.page.w === 210 && sheet.page.h === 297 ? 'A4 ' : '';
-  return `${vendors} — ${count} per ${a4}sheet`;
+  return `${vendors} — ${count} per sheet`;
 }
 
 /** "4×6 in" from a single-label sheet's size. */
@@ -86,6 +85,11 @@ export function sizeInInches(sheet: Sheet): string {
 /** True for the detection-failure / too-large messages from pipeline.ts and geometry.ts. */
 export function isDetectionFailure(message: string): boolean {
   return /detection failed|does not fit label/.test(message);
+}
+
+/** True when run() has no free position left on the first sheet. */
+export function isNoFreePosition(message: string): boolean {
+  return message.startsWith('No free position');
 }
 
 /** CLI wording in pipeline/geometry error messages -> UI wording. The only place this happens. */

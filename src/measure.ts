@@ -5,7 +5,7 @@
 // Import note: the legacy build (pdfjs-dist/legacy/build/pdf.mjs) works both under Node's test
 // runner and when bundled for the browser by esbuild, so it is used for both. Node needs no
 // worker; the web build must set GlobalWorkerOptions.workerSrc before calling measure().
-import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { AnnotationMode, getDocument, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { mm, type Box } from './geometry.ts';
 
 /** Minimal 2d context surface this module needs: read the rendered pixels back. */
@@ -53,7 +53,8 @@ export async function measurePage(doc: PDFDocumentProxy, pageIndex: number, opts
     // to pre-fill or pass our own context in. pdf.js's types declare `canvas` as a DOM
     // HTMLCanvasElement; a Node canvas (@napi-rs/canvas) is a structural match at runtime but
     // not nominally, hence the cast.
-    await page.render({ viewport, canvas: canvas as unknown as HTMLCanvasElement }).promise;
+    // Annotations are never embedded in the output, so they must not count as ink.
+    await page.render({ viewport, annotationMode: AnnotationMode.DISABLE, canvas: canvas as unknown as HTMLCanvasElement }).promise;
 
     const { data: pixels } = ctx.getImageData(0, 0, width, height);
     let minX = Infinity;
