@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Web UI redesign:
+  - Light theme with three numbered steps: label paper, labels left on this sheet, and your PDFs.
+  - Click a label on the sheet to mark it used or free. Labels fill the free positions in order.
+  - The preview updates automatically. One **Save PDF** button, with the 100% printing reminder beside it.
+  - Printer alignment and Advanced are in collapsible sections.
+  - "Assume position" and "shrink to fit" are offered only as recovery buttons in the error that needs them.
+  - Thermal targets show a short note on the label instead of a one-cell grid.
+- Fix: a label's full source page (e.g. a white background) could paint over a label already placed on the same sheet. The embedded page is now clipped to the measured label plus 1 mm.
+- Fix: the nudge moved in the wrong direction on rotated 4×6 thermal output.
+- Fix: when the used positions left no free position for the first label, the program crashed with a raw error. It now says to load a fresh sheet.
+- Fix: annotations are no longer counted as label ink, since they are never output.
+- Fix: PDFs with an empty user password now load. Other encrypted PDFs give a clear message.
+- Refuse pages with `/UserUnit` other than 1. Accept `/Rotate 360` as 0.
+- `--allow-scale` on a single-label target now picks the orientation that needs the least shrinking.
+- Sheets file validation accepts asymmetric margins and rejects duplicate ids and aliases. `--dpi` must be positive.
+
 ## 0.1.3 - 2026-09-23
 
 - Used positions are skipped instead of blocking the run. With positions 2 and 3 marked used on a 4-up sheet, three labels go on 1, 4, then 1 of a new page. Web: the ticked used positions; CLI: new `--used N,N,...` option.
