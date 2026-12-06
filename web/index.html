@@ -8,117 +8,112 @@
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <div id="app">
-    <div class="toolbar" role="toolbar" aria-label="Target and printer">
-      <div class="tool-group">
-        <span class="eyebrow">Target</span>
-        <label class="visually-hidden" for="sheet-select">Sheet</label>
+  <header class="top"><h1>labelslot</h1></header>
+
+  <main class="layout">
+    <div class="steps">
+      <section class="step" aria-labelledby="s1-h">
+        <h2 id="s1-h"><span class="num">1</span> Choose your label paper</h2>
+        <label for="sheet-select" class="field-label">Label paper</label>
         <select id="sheet-select"></select>
-      </div>
-      <div class="tool-group">
-        <span class="eyebrow">Position</span>
-        <span id="position-readout" class="mono readout"></span>
-      </div>
-      <div class="tool-group">
-        <span class="eyebrow">Printer</span>
-        <label class="visually-hidden" for="printer-name">Printer name</label>
-        <input type="text" id="printer-name" list="printer-names" placeholder="e.g. Office Brother laser" />
-        <datalist id="printer-names"></datalist>
-      </div>
-      <div class="tool-group">
-        <span class="eyebrow">Nudge</span>
-        <span class="field">
-          <span class="field-label">X</span>
-          <input type="number" id="nudge-x" class="mono" step="0.1" value="0" title="+X moves the label right, +Y moves it down (mm)." />
-          <span class="unit">mm</span>
-        </span>
-        <span class="field">
-          <span class="field-label">Y</span>
-          <input type="number" id="nudge-y" class="mono" step="0.1" value="0" title="+X moves the label right, +Y moves it down (mm)." />
-          <span class="unit">mm</span>
-        </span>
-        <button type="button" id="calibrate-btn" class="btn">Calibration page&hellip;</button>
-      </div>
-    </div>
-
-    <div class="toolbar" role="toolbar" aria-label="Input and output">
-      <div class="tool-group">
-        <span class="eyebrow">Input</span>
-        <button type="button" id="add-pdfs-btn" class="btn">Add PDFs&hellip;</button>
-        <input type="file" id="file-input" accept="application/pdf,.pdf" multiple hidden />
-      </div>
-      <div class="tool-group">
-        <span class="eyebrow">Output</span>
-        <button type="button" id="run-btn" class="btn btn-primary">Make PDF</button>
-        <button type="button" id="download-btn" class="btn" disabled>Download PDF</button>
-      </div>
-      <div class="tool-group">
-        <span class="eyebrow">Options</span>
-        <label class="visually-hidden" for="align-select">Align</label>
-        <select id="align-select">
-          <option value="centre" selected>Centre</option>
-          <option value="top-left">Top-left</option>
-        </select>
-        <span class="field">
-          <span class="field-label">Assume position</span>
-          <input type="number" id="assume-pos" class="mono" min="1" step="1" title="Skip detection: treat the label as sitting where position N would be. Try this if detection fails." />
-        </span>
-        <label class="checkbox-label">
-          <input type="checkbox" id="allow-scale" />
-          Allow scale (shrink to fit)
-        </label>
-        <span class="hint" id="allow-scale-hint" hidden>Shrinking the datamatrix can push its module size below what a 203&nbsp;dpi print head resolves, producing a label that looks fine and will not scan.</span>
-      </div>
-    </div>
-
-    <main class="panes">
-      <section class="pane pane-sheet" aria-labelledby="sheet-h">
-        <div class="pane-header"><h2 id="sheet-h" class="eyebrow">Sheet</h2></div>
-        <div class="pane-body">
-          <svg id="grid-svg"></svg>
-          <div id="used-list"></div>
-          <button type="button" id="reset-sheet" class="btn">Reset sheet</button>
-        </div>
-        <div class="files-section">
-          <h3 class="eyebrow">Files</h3>
-          <ul id="file-list"></ul>
-          <button type="button" id="clear-files-btn" class="btn">Clear</button>
-        </div>
       </section>
 
-      <section class="pane pane-preview" aria-labelledby="preview-h">
-        <div class="pane-header"><h2 id="preview-h" class="eyebrow">Preview</h2></div>
-        <div class="pane-body" id="preview-body">
-          <div id="preview-hint">Add a label PDF and press Make PDF.</div>
-          <div id="preview-pages" hidden></div>
-        </div>
-        <p class="pane-caption">Preview only. The downloaded PDF is the untouched vector output.</p>
-      </section>
-    </main>
-
-    <footer class="status-bar">
-      <div id="warning-box" class="status-warning" role="status" aria-live="polite" hidden></div>
-      <div id="error-box" class="status-error" role="alert" hidden></div>
-      <div id="status-normal" class="status-normal">
-        <div class="status-left">
-          <div id="report-lines" class="mono"></div>
-        </div>
-        <div class="status-right">
-          <span id="printing-reminder"></span>
-          <span class="dim">Runs locally. Nothing is uploaded.</span>
-          <details class="help-details">
-            <summary aria-label="Links and disclaimer">?</summary>
-            <div class="help-popover">
-              <a href="https://github.com/gm5dna/labelslot#printing" target="_blank" rel="noopener">Printing</a>
-              <a href="https://github.com/gm5dna/labelslot#calibration" target="_blank" rel="noopener">Calibration</a>
-              <a href="https://github.com/gm5dna/labelslot#faq" target="_blank" rel="noopener">FAQ</a>
-              <p>labelslot is not affiliated with eBay, Royal Mail, Avery or Label Planet.</p>
+      <section class="step" aria-labelledby="s2-h">
+        <h2 id="s2-h"><span class="num">2</span> <span id="s2-title">Labels left on this sheet</span></h2>
+        <div id="grid-wrap">
+          <div class="grid-row">
+            <svg id="grid-svg" role="group" aria-label="Labels on the sheet"></svg>
+            <div class="grid-side">
+              <p class="hint">Click a label to mark it used or free.</p>
+              <button type="button" id="reset-sheet" class="btn">New sheet</button>
             </div>
-          </details>
+          </div>
         </div>
+        <p id="single-panel" class="panel" hidden></p>
+      </section>
+
+      <section class="step" aria-labelledby="s3-h">
+        <h2 id="s3-h"><span class="num">3</span> Add your label PDFs</h2>
+        <div class="drop-zone">
+          <p class="drop-title">Drop label PDFs here</p>
+          <button type="button" id="add-pdfs-btn" class="btn">Choose PDF…</button>
+          <input type="file" id="file-input" accept="application/pdf,.pdf" multiple hidden />
+          <ul id="file-list"></ul>
+        </div>
+      </section>
+
+      <details id="printer-details" class="more">
+        <summary>Printer alignment</summary>
+        <div class="more-body">
+          <p class="hint">Only needed if labels print slightly off. Print the calibration page, then enter how far to move the label.</p>
+          <label for="printer-name" class="field-label">Printer name (optional)</label>
+          <input type="text" id="printer-name" list="printer-names" placeholder="e.g. Office Brother laser" />
+          <datalist id="printer-names"></datalist>
+          <div class="nudges">
+            <div>
+              <label for="nudge-x" class="field-label">Move label right (mm)</label>
+              <input type="number" id="nudge-x" step="0.1" value="0" />
+            </div>
+            <div>
+              <label for="nudge-y" class="field-label">Move label down (mm)</label>
+              <input type="number" id="nudge-y" step="0.1" value="0" />
+            </div>
+          </div>
+          <p class="hint">Use a negative number to move left or up.</p>
+          <button type="button" id="calibrate-btn" class="btn">Print calibration page</button>
+        </div>
+      </details>
+
+      <details class="more">
+        <summary>Advanced</summary>
+        <div class="more-body">
+          <label for="align-select" class="field-label">Label position within its slot</label>
+          <select id="align-select">
+            <option value="centre" selected>Centre</option>
+            <option value="top-left">Top-left</option>
+          </select>
+        </div>
+      </details>
+    </div>
+
+    <section class="preview" aria-labelledby="preview-h">
+      <h2 id="preview-h">Preview</h2>
+      <div id="error-banner" class="banner banner-error" role="alert" hidden>
+        <div id="error-text"></div>
+        <div id="error-actions" class="actions"></div>
       </div>
-    </footer>
-  </div>
+      <div id="notice-banner" class="banner banner-warn" role="status" hidden>
+        <div id="notice-text"></div>
+        <div id="notice-actions" class="actions"></div>
+      </div>
+      <div id="preview-body">
+        <div id="preview-hint">
+          <p><strong>Your preview appears here.</strong></p>
+          <p>Add your label PDFs in step 3. The label is moved onto the first free position without being resized.</p>
+        </div>
+        <div id="preview-pages" hidden></div>
+      </div>
+      <p class="hint" id="preview-status" aria-live="polite">&nbsp;</p>
+      <div class="save-row">
+        <button type="button" id="save-btn" class="btn btn-primary" disabled>Save PDF</button>
+        <p id="print-note" class="print-note"></p>
+      </div>
+      <p id="save-msg" class="save-msg" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>Runs on this computer. Nothing is uploaded.</span>
+    <details class="help-details">
+      <summary aria-label="Links and disclaimer">?</summary>
+      <div class="help-popover">
+        <a href="https://github.com/gm5dna/labelslot#printing" target="_blank" rel="noopener">Printing</a>
+        <a href="https://github.com/gm5dna/labelslot#calibration" target="_blank" rel="noopener">Calibration</a>
+        <a href="https://github.com/gm5dna/labelslot#faq" target="_blank" rel="noopener">FAQ</a>
+        <p>labelslot is not affiliated with eBay, Royal Mail, Avery or Label Planet.</p>
+      </div>
+    </details>
+  </footer>
 
   <script type="module" src="./dist/app.js"></script>
 </body>

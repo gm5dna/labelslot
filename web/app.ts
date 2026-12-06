@@ -8,7 +8,17 @@ import { labelBox, type Align, type Sheet } from '../src/geometry.ts';
 import { BUILTIN_SHEETS, findSheet } from '../src/sheets.ts';
 import { run, type PageReport } from '../src/pipeline.ts';
 import { calibrationPage } from '../src/transform.ts';
-import { nextUsed, firstUnused } from './used.ts';
+import {
+  nextUsed,
+  toggleUsed,
+  willFill,
+  savedSummary,
+  sheetOptionLabel,
+  sizeInInches,
+  isDetectionFailure,
+  isNoFreePosition,
+  cliToUi,
+} from './used.ts';
 
 function el<T extends Element = HTMLElement>(id: string): T {
   const e = document.getElementById(id);
@@ -60,202 +70,174 @@ function saveUsed(sheetId: string, used: UsedSet): void {
 const sheetCount = (sheet: Sheet): number => sheet.cols * sheet.rows;
 
 // ---- state ----
+type FileEntry = { name: string; bytes: Uint8Array; pages: number };
+type Result = { pdf: Uint8Array; report: PageReport[]; sheet: Sheet; usedBefore: UsedSet };
+
 let currentSheet: Sheet = BUILTIN_SHEETS[0];
 let usedPositions: UsedSet = loadUsed(currentSheet.id);
-let selectedPos = firstUnused(usedPositions, sheetCount(currentSheet));
-
-type FileEntry = { name: string; bytes: Uint8Array; pages: number };
 let files: FileEntry[] = [];
+/** Error-recovery overrides. Cleared when the files or the sheet change. */
+let assumePosition: number | undefined;
+let allowScale = false;
+let result: Result | null = null;
 
-/** Bumped by hideResult(). doRun captures the value before awaiting run() and discards the
- * result if it no longer matches - a setting changed mid-run (which calls hideResult()) must
- * not let a stale result (and its used-position bookkeeping) land after the fact. */
-let resultGeneration = 0;
+/** Bumped by every change; a run whose value is stale is discarded. */
+let changeSeq = 0;
+let running = false;
+let rerun = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
 
 // ---- DOM refs ----
 const sheetSelect = el<HTMLSelectElement>('sheet-select');
+const gridWrap = el<HTMLDivElement>('grid-wrap');
 const gridSvg = el<SVGSVGElement>('grid-svg');
-const usedList = el<HTMLDivElement>('used-list');
+const singlePanel = el<HTMLParagraphElement>('single-panel');
 const resetSheetBtn = el<HTMLButtonElement>('reset-sheet');
-const positionReadout = el<HTMLSpanElement>('position-readout');
+const printerDetails = el<HTMLDetailsElement>('printer-details');
 const printerNameInput = el<HTMLInputElement>('printer-name');
 const printerNamesDatalist = el<HTMLDataListElement>('printer-names');
 const nudgeXInput = el<HTMLInputElement>('nudge-x');
 const nudgeYInput = el<HTMLInputElement>('nudge-y');
 const alignSelect = el<HTMLSelectElement>('align-select');
-const assumePosInput = el<HTMLInputElement>('assume-pos');
-const allowScaleCheckbox = el<HTMLInputElement>('allow-scale');
-const allowScaleHint = el<HTMLSpanElement>('allow-scale-hint');
-const addPdfsBtn = el<HTMLButtonElement>('add-pdfs-btn');
 const fileInput = el<HTMLInputElement>('file-input');
 const fileListEl = el<HTMLUListElement>('file-list');
-const clearFilesBtn = el<HTMLButtonElement>('clear-files-btn');
-const errorBox = el<HTMLDivElement>('error-box');
-const warningBox = el<HTMLDivElement>('warning-box');
-const reportLines = el<HTMLDivElement>('report-lines');
-const printingReminderEl = el<HTMLSpanElement>('printing-reminder');
-const runBtn = el<HTMLButtonElement>('run-btn');
-const downloadBtn = el<HTMLButtonElement>('download-btn');
+const errorBanner = el<HTMLDivElement>('error-banner');
+const noticeBanner = el<HTMLDivElement>('notice-banner');
+const saveBtn = el<HTMLButtonElement>('save-btn');
+const saveMsg = el<HTMLParagraphElement>('save-msg');
+const printNote = el<HTMLParagraphElement>('print-note');
 const previewHint = el<HTMLDivElement>('preview-hint');
 const previewPages = el<HTMLDivElement>('preview-pages');
+const previewStatus = el<HTMLParagraphElement>('preview-status');
 
-// ---- sheet select + visual position grid ----
-for (const s of BUILTIN_SHEETS) {
-  const opt = document.createElement('option');
-  opt.value = s.id;
-  opt.textContent = `${s.id} — ${s.name}`;
-  sheetSelect.appendChild(opt);
+const HINT_EMPTY = previewHint.innerHTML; // initial text lives in index.html
+const HINT_ERROR = '<p><strong>No preview yet.</strong></p><p>Fix the problem above and the preview will update.</p>';
+
+// ---- sheet select (grouped, vendor names first) ----
+function addGroup(label: string, sheets: Sheet[]): void {
+  if (sheets.length === 0) return;
+  const group = document.createElement('optgroup');
+  group.label = label;
+  for (const s of sheets) {
+    const opt = document.createElement('option');
+    opt.value = s.id;
+    opt.textContent = sheetOptionLabel(s);
+    group.appendChild(opt);
+  }
+  sheetSelect.appendChild(group);
 }
+addGroup('A4 label sheets', BUILTIN_SHEETS.filter((s) => sheetCount(s) > 1));
+addGroup('Thermal labels', BUILTIN_SHEETS.filter((s) => sheetCount(s) === 1));
 sheetSelect.value = currentSheet.id;
 
+// ---- step 2: the clickable sheet ----
 const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag: string, attrs: Record<string, string | number> = {}, cls?: string): SVGElement {
+  const e = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  if (cls) e.setAttribute('class', cls);
+  return e;
+}
 
-/** A diagonal-hatch pattern (plus a solid backing rect) so a used position reads as visually
- * distinct from an unused one, not just a slightly duller fill. */
 function appendHatchPattern(): void {
-  const defs = document.createElementNS(SVG_NS, 'defs');
-  const pattern = document.createElementNS(SVG_NS, 'pattern');
-  pattern.setAttribute('id', 'used-hatch');
-  pattern.setAttribute('width', '4');
-  pattern.setAttribute('height', '4');
-  pattern.setAttribute('patternUnits', 'userSpaceOnUse');
-  pattern.setAttribute('patternTransform', 'rotate(45)');
-  const bg = document.createElementNS(SVG_NS, 'rect');
-  bg.setAttribute('width', '4');
-  bg.setAttribute('height', '4');
-  bg.classList.add('used-hatch-bg');
-  const line = document.createElementNS(SVG_NS, 'line');
-  line.setAttribute('x1', '0');
-  line.setAttribute('y1', '0');
-  line.setAttribute('x2', '0');
-  line.setAttribute('y2', '4');
-  line.classList.add('used-hatch-line');
-  pattern.appendChild(bg);
-  pattern.appendChild(line);
+  const defs = svgEl('defs');
+  const pattern = svgEl('pattern', { id: 'used-hatch', width: 4, height: 4, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' });
+  pattern.appendChild(svgEl('rect', { width: 4, height: 4 }, 'hatch-bg'));
+  pattern.appendChild(svgEl('line', { x1: 0, y1: 0, x2: 0, y2: 4 }, 'hatch-line'));
   defs.appendChild(pattern);
   gridSvg.appendChild(defs);
 }
 
-function renderGrid(): void {
+function totalPages(): number {
+  return files.reduce((n, f) => n + f.pages, 0);
+}
+
+function renderGrid(focusPos?: number): void {
+  const count = sheetCount(currentSheet);
+  gridWrap.hidden = count === 1;
+  singlePanel.hidden = count !== 1;
+  el('s2-title').textContent = count === 1 ? 'Label size' : 'Labels left on this sheet';
+  if (count === 1) {
+    singlePanel.textContent =
+      `${sizeInInches(currentSheet)} thermal label. Rotated automatically if needed. ` +
+      "Turn off 'scale to fit' in the printer driver.";
+    return;
+  }
   gridSvg.textContent = '';
   appendHatchPattern();
   gridSvg.setAttribute('viewBox', `0 0 ${currentSheet.page.w} ${currentSheet.page.h}`);
-  const count = currentSheet.cols * currentSheet.rows;
-  positionReadout.textContent = `${selectedPos} of ${count}`;
+  gridSvg.appendChild(svgEl('rect', { x: 0, y: 0, width: currentSheet.page.w, height: currentSheet.page.h }, 'sheet-page'));
 
-  const pageRect = document.createElementNS(SVG_NS, 'rect');
-  pageRect.setAttribute('x', '0');
-  pageRect.setAttribute('y', '0');
-  pageRect.setAttribute('width', String(currentSheet.page.w));
-  pageRect.setAttribute('height', String(currentSheet.page.h));
-  pageRect.classList.add('sheet-page');
-  gridSvg.appendChild(pageRect);
-
+  const labels = totalPages();
+  const fills = willFill(usedPositions, count, labels);
   for (let pos = 1; pos <= count; pos++) {
     const box = labelBox(currentSheet, pos);
     const isUsed = usedPositions.has(pos);
-    const rect = document.createElementNS(SVG_NS, 'rect');
-    rect.setAttribute('x', String(box.x));
-    rect.setAttribute('y', String(box.y));
-    rect.setAttribute('width', String(box.w));
-    rect.setAttribute('height', String(box.h));
-    rect.classList.add('label-box');
-    if (pos === selectedPos) rect.classList.add('selected');
+    const fillIdx = fills.indexOf(pos);
+    const rect = svgEl('rect', { x: box.x, y: box.y, width: box.w, height: box.h, tabindex: 0, role: 'checkbox' }, 'cell');
     if (isUsed) rect.classList.add('used');
-    rect.setAttribute('tabindex', '0');
-    rect.setAttribute('role', 'button');
-    rect.setAttribute('aria-label', isUsed ? `Position ${pos}, used` : `Position ${pos}`);
-    rect.setAttribute('aria-pressed', String(pos === selectedPos));
-    const select = (): void => {
-      selectedPos = pos;
-      hideResult();
-      renderGrid();
+    if (fillIdx >= 0) rect.classList.add('fills');
+    rect.setAttribute('aria-checked', String(isUsed));
+    rect.setAttribute('aria-label', `Label ${pos}`);
+    const toggle = (): void => {
+      usedPositions = toggleUsed(usedPositions, pos);
+      saveUsed(currentSheet.id, usedPositions);
+      changed();
+      renderGrid(pos);
     };
-    rect.addEventListener('click', select);
+    rect.addEventListener('click', toggle);
     rect.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
+      const k = (e as KeyboardEvent).key;
+      if (k === 'Enter' || k === ' ') {
         e.preventDefault();
-        select();
+        toggle();
       }
     });
     gridSvg.appendChild(rect);
+    if (pos === focusPos) rect.focus();
 
-    const cx = box.x + box.w / 2;
-    const cy = box.y + box.h / 2;
-    const numFontSize = Math.min(box.w, box.h) * 0.16;
-    const numText = document.createElementNS(SVG_NS, 'text');
-    numText.setAttribute('x', String(cx));
-    numText.setAttribute('y', String(isUsed ? cy - box.h * 0.06 : cy));
-    numText.setAttribute('font-size', String(numFontSize));
-    numText.classList.add('label-box-number');
-    numText.textContent = String(pos);
-    gridSvg.appendChild(numText);
-
-    if (isUsed) {
-      const usedText = document.createElementNS(SVG_NS, 'text');
-      usedText.setAttribute('x', String(cx));
-      usedText.setAttribute('y', String(cy + box.h * 0.1));
-      usedText.setAttribute('font-size', String(numFontSize * 0.55));
-      usedText.classList.add('label-box-used-text');
-      usedText.textContent = 'used';
-      gridSvg.appendChild(usedText);
+    const text = isUsed ? 'used' : fillIdx >= 0 ? (totalPages() > 1 ? `Label ${fillIdx + 1}` : 'next') : '';
+    if (text) {
+      const t = svgEl('text', { x: box.x + box.w / 2, y: box.y + box.h / 2, 'font-size': Math.min(box.w, box.h) * 0.14 }, isUsed ? 'cell-text faint' : 'cell-text');
+      t.textContent = text;
+      gridSvg.appendChild(t);
     }
   }
 }
 
-function renderUsedList(): void {
-  const count = currentSheet.cols * currentSheet.rows;
-  usedList.hidden = count === 1;
-  resetSheetBtn.hidden = count === 1;
-  usedList.textContent = '';
-  usedList.style.gridTemplateColumns = `repeat(${currentSheet.cols}, 1fr)`;
-  for (let pos = 1; pos <= count; pos++) {
-    const label = document.createElement('label');
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.checked = usedPositions.has(pos);
-    cb.addEventListener('change', () => {
-      if (cb.checked) usedPositions.add(pos);
-      else usedPositions.delete(pos);
-      saveUsed(currentSheet.id, usedPositions);
-      hideResult();
-      renderGrid();
-    });
-    label.appendChild(cb);
-    label.append(` ${pos} used`);
-    usedList.appendChild(label);
-  }
-}
-
-function printingReminder(sheet: Sheet): string {
-  return sheet.cols * sheet.rows > 1
-    ? 'Print at 100% / Actual size, not fit to page.'
-    : "Turn off the driver's scale-to-fit-media option; the page is already the media size.";
+function renderPrintNote(): void {
+  printNote.textContent =
+    sheetCount(currentSheet) > 1
+      ? "Print at 100% / Actual size — not 'fit to page'."
+      : "Print at 100% / Actual size — not 'fit to page'. Turn off 'scale to fit media' in the printer driver.";
 }
 
 function renderSheetUI(): void {
   renderGrid();
-  renderUsedList();
-  printingReminderEl.textContent = printingReminder(currentSheet);
-  assumePosInput.max = String(sheetCount(currentSheet));
+  renderPrintNote();
 }
 renderSheetUI();
+
+function resetOverrides(): void {
+  assumePosition = undefined;
+  allowScale = false;
+}
 
 sheetSelect.addEventListener('change', () => {
   currentSheet = findSheet(sheetSelect.value);
   usedPositions = loadUsed(currentSheet.id);
-  selectedPos = firstUnused(usedPositions, sheetCount(currentSheet));
-  hideResult();
+  resetOverrides();
+  changed();
   renderSheetUI();
 });
 
-resetSheetBtn.addEventListener('click', () => {
+resetSheetBtn.addEventListener('click', newSheet);
+function newSheet(): void {
   usedPositions = new Set();
   saveUsed(currentSheet.id, usedPositions);
-  selectedPos = firstUnused(usedPositions, sheetCount(currentSheet));
-  hideResult();
-  renderSheetUI();
-});
+  changed();
+  renderGrid();
+}
 
 // ---- printer profile + nudge, persisted per printer name ----
 const nudgeKey = (name: string): string => `labelslot:nudge:${name}`;
@@ -279,6 +261,9 @@ function saveNudge(name: string): void {
   storageSet(nudgeKey(name), JSON.stringify({ x: Number(nudgeXInput.value) || 0, y: Number(nudgeYInput.value) || 0 }));
   renderPrinterDatalist();
 }
+function openIfNudged(): void {
+  if (Number(nudgeXInput.value) !== 0 || Number(nudgeYInput.value) !== 0) printerDetails.open = true;
+}
 
 function renderPrinterDatalist(): void {
   printerNamesDatalist.textContent = '';
@@ -297,6 +282,7 @@ if (lastPrinter) {
   const n = loadNudge(lastPrinter);
   nudgeXInput.value = String(n.x);
   nudgeYInput.value = String(n.y);
+  openIfNudged();
 }
 
 // Loaded on 'change' (blur/Enter/pick from the datalist), not 'input': typing must not reset
@@ -306,32 +292,24 @@ printerNameInput.addEventListener('change', () => {
   storageSet(LAST_PRINTER_KEY, name);
   if (name) {
     if (storageGet(nudgeKey(name)) === null) {
-      // No saved nudge for this printer yet: keep the current X/Y and save them under the new
-      // name, rather than resetting the fields to 0/0.
+      // No saved nudge for this printer yet: keep the current X/Y and save them under the new name.
       saveNudge(name);
     } else {
       const n = loadNudge(name);
       nudgeXInput.value = String(n.x);
       nudgeYInput.value = String(n.y);
+      openIfNudged();
     }
   }
-  hideResult();
+  changed();
 });
-nudgeXInput.addEventListener('input', () => {
-  saveNudge(printerNameInput.value.trim());
-  hideResult();
-});
-nudgeYInput.addEventListener('input', () => {
-  saveNudge(printerNameInput.value.trim());
-  hideResult();
-});
-
-alignSelect.addEventListener('change', hideResult);
-assumePosInput.addEventListener('input', hideResult);
-allowScaleCheckbox.addEventListener('change', () => {
-  allowScaleHint.hidden = !allowScaleCheckbox.checked;
-  hideResult();
-});
+for (const input of [nudgeXInput, nudgeYInput]) {
+  input.addEventListener('input', () => {
+    saveNudge(printerNameInput.value.trim());
+    changed();
+  });
+}
+alignSelect.addEventListener('change', changed);
 
 // ---- downloads: Blob + a temporary <a download> ----
 function downloadBytes(bytes: Uint8Array, filename: string): void {
@@ -343,31 +321,24 @@ function downloadBytes(bytes: Uint8Array, filename: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  // Revoked later, not synchronously: revoking immediately can race the browser's own read of
-  // the blob URL for the download, especially for larger PDFs.
+  // Revoked later: revoking immediately can race the browser's own read of the blob URL.
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 el<HTMLButtonElement>('calibrate-btn').addEventListener('click', () => {
   calibrationPage(currentSheet)
     .then((bytes) => downloadBytes(bytes, `labelslot-calibrate-${currentSheet.id}.pdf`))
-    .catch((err: unknown) => showError(err instanceof Error ? err.message : String(err)));
+    .catch((err: unknown) => showBanner('error', cliToUi(err instanceof Error ? err.message : String(err), [])));
 });
 
-// ---- input: "Add PDFs…" button + a window-wide drop target, list names + page counts ----
-addPdfsBtn.addEventListener('click', () => fileInput.click());
+// ---- step 3: files ----
+el<HTMLButtonElement>('add-pdfs-btn').addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {
   if (fileInput.files) void addFiles(fileInput.files);
   fileInput.value = '';
 });
-clearFilesBtn.addEventListener('click', () => {
-  files = [];
-  hideResult();
-  renderFileList();
-});
 
-// A drag can enter/leave several elements as the pointer moves over the page, so a plain
-// dragenter/dragleave pair flickers; count nesting depth instead and only clear at zero.
+// A drag can enter/leave several elements as the pointer moves, so count nesting depth.
 let dragDepth = 0;
 const isFileDrag = (e: DragEvent): boolean => !!e.dataTransfer?.types.includes('Files');
 window.addEventListener('dragenter', (e) => {
@@ -377,8 +348,7 @@ window.addEventListener('dragenter', (e) => {
   document.body.classList.add('drag-over');
 });
 window.addEventListener('dragover', (e) => {
-  if (!isFileDrag(e)) return;
-  e.preventDefault();
+  if (isFileDrag(e)) e.preventDefault();
 });
 window.addEventListener('dragleave', (e) => {
   if (!isFileDrag(e)) return;
@@ -386,7 +356,7 @@ window.addEventListener('dragleave', (e) => {
   if (dragDepth === 0) document.body.classList.remove('drag-over');
 });
 window.addEventListener('drop', (e) => {
-  if (!isFileDrag(e)) return; // let text dropped into an input (e.g. printer name) behave normally
+  if (!isFileDrag(e)) return; // let text dropped into an input behave normally
   e.preventDefault();
   dragDepth = 0;
   document.body.classList.remove('drag-over');
@@ -414,28 +384,17 @@ async function addFiles(fileList: FileList): Promise<void> {
       errors.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  if (errors.length > 0) showError(errors.join('\n'));
-  else hideError();
-  if (added) hideResult();
+  if (added) {
+    resetOverrides();
+    changed();
+  }
   renderFileList();
-}
-
-function removeFile(index: number): void {
-  files.splice(index, 1);
-  hideResult();
-  renderFileList();
+  renderGrid();
+  if (errors.length > 0) showBanner('error', errors.join('\n'));
 }
 
 function renderFileList(): void {
   fileListEl.textContent = '';
-  clearFilesBtn.hidden = files.length === 0;
-  if (files.length === 0) {
-    const li = document.createElement('li');
-    li.className = 'empty-state';
-    li.textContent = 'No files yet. Drop PDFs anywhere in this window, or use Add PDFs…';
-    fileListEl.appendChild(li);
-    return;
-  }
   files.forEach((f, index) => {
     const li = document.createElement('li');
     const label = document.createElement('span');
@@ -445,185 +404,114 @@ function renderFileList(): void {
     removeBtn.className = 'file-remove-btn';
     removeBtn.setAttribute('aria-label', `Remove ${f.name}`);
     removeBtn.textContent = '×';
-    removeBtn.addEventListener('click', () => removeFile(index));
+    removeBtn.addEventListener('click', () => {
+      files.splice(index, 1);
+      resetOverrides();
+      changed();
+      renderFileList();
+      renderGrid();
+    });
     li.appendChild(label);
     li.appendChild(removeBtn);
     fileListEl.appendChild(li);
   });
 }
-renderFileList();
 
-// ---- CLI-to-UI wording: pipeline/geometry error messages are written for the CLI ----
-/** input N, page M -> <file name>, page M, using the file list from the run that failed. */
-function mapInputPrefix(message: string, fileNames: string[]): string {
-  return message.replace(/^input (\d+), page (\d+)/, (whole, n: string, p: string) => {
-    const name = fileNames[Number(n) - 1];
-    return name ? `${name}, page ${p}` : whole;
-  });
+// ---- banners ----
+type Action = { label: string; run: () => void };
+function showBanner(kind: 'error' | 'notice', text: string, actions: Action[] = [], bold = ''): void {
+  const box = kind === 'error' ? errorBanner : noticeBanner;
+  const textEl = el(kind === 'error' ? 'error-text' : 'notice-text');
+  const actEl = el(kind === 'error' ? 'error-actions' : 'notice-actions');
+  textEl.textContent = '';
+  if (bold) {
+    const strong = document.createElement('strong');
+    strong.textContent = bold + ' ';
+    textEl.appendChild(strong);
+  }
+  textEl.append(text);
+  actEl.textContent = '';
+  for (const a of actions) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn';
+    b.textContent = a.label;
+    b.addEventListener('click', a.run);
+    actEl.appendChild(b);
+  }
+  box.hidden = false;
+}
+function hideBanners(): void {
+  errorBanner.hidden = true;
+  noticeBanner.hidden = true;
 }
 
-/**
- * CLI flag wording -> UI wording, for the two flags the UI actually surfaces as options
- * elsewhere on the page. Run before mapInputPrefix so a file name that happens to contain
- * "--" is never mistaken for a flag.
- */
-function mapCliWording(message: string, fileNames: string[]): string {
-  let msg = message;
-  msg = msg.replace(/--assume-position(?:\s+N)?/g, 'the "Assume position" option');
-  msg = msg.replace(/--allow-scale/g, '"Allow scale"');
-  msg = mapInputPrefix(msg, fileNames);
-  return msg;
-}
-
-// ---- error / result display ----
-function showError(message: string): void {
-  errorBox.textContent = message;
-  errorBox.hidden = false;
-}
-function hideError(): void {
-  errorBox.hidden = true;
-  errorBox.textContent = '';
-}
-function hideResult(): void {
-  resultGeneration++;
-  reportLines.textContent = '';
-  warningBox.hidden = true;
-  warningBox.textContent = '';
-  downloadBtn.disabled = true;
-  downloadBtn.onclick = null;
-  downloadBtn.classList.remove('btn-primary');
-  runBtn.classList.add('btn-primary');
+function showEmpty(kind: 'empty' | 'error'): void {
   previewPages.textContent = '';
   previewPages.hidden = true;
+  previewHint.innerHTML = kind === 'empty' ? HINT_EMPTY : HINT_ERROR;
   previewHint.hidden = false;
 }
 
-function addReportLine(text: string): void {
-  const line = document.createElement('div');
-  line.textContent = text;
-  reportLines.appendChild(line);
-}
-
-function showWarnings(warnings: string[]): void {
-  warningBox.textContent = '';
-  if (warnings.length === 0) {
-    warningBox.hidden = true;
+// ---- change -> debounced regeneration ----
+/** Something the preview depends on changed. The old preview stays up until the new one is ready. */
+function changed(): void {
+  changeSeq++;
+  result = null;
+  saveBtn.disabled = true;
+  saveMsg.textContent = '';
+  if (timer !== undefined) clearTimeout(timer);
+  if (files.length === 0) {
+    hideBanners();
+    showEmpty('empty');
+    previewStatus.innerHTML = '&nbsp;';
     return;
   }
-  for (const w of warnings) {
-    const line = document.createElement('div');
-    line.textContent = `Warning: ${w}`;
-    warningBox.appendChild(line);
-  }
-  warningBox.hidden = false;
+  previewStatus.textContent = 'Updating preview…';
+  timer = setTimeout(() => void doRun(), 300);
 }
-
-/**
- * Marks `report`'s positions used, starting from the used set captured when the run started
- * (`before`), not whatever usedPositions has become since (e.g. a second download of the same
- * result). Called from the Download button, once per result - see showResult. Takes the run's
- * own sheet rather than reading currentSheet, in case the displayed sheet has moved on.
- */
-function markUsedFromRun(sheet: Sheet, report: PageReport[], before: UsedSet): void {
-  const count = sheetCount(sheet);
-  if (count === 1) return; // no "used" concept for single-label media
-  usedPositions = nextUsed(before, report, count);
-  saveUsed(sheet.id, usedPositions);
-  selectedPos = firstUnused(usedPositions, count);
-  renderSheetUI();
-}
-
-function showResult(
-  pdf: Uint8Array,
-  report: PageReport[],
-  inputNames: string[],
-  sheet: Sheet,
-  pos: number,
-  usedBeforeRun: UsedSet,
-): void {
-  reportLines.textContent = '';
-  for (const r of report) {
-    const rotated = r.placement.rotate === 90 ? ' (rotated 90°)' : '';
-    addReportLine(`${inputNames[r.input]} page ${r.page + 1} → page ${r.outputPage + 1} position ${r.position}${rotated}`);
-  }
-  const warnings = new Set<string>();
-  for (const r of report) for (const w of r.placement.warnings) warnings.add(w);
-  showWarnings([...warnings]);
-
-  downloadBtn.disabled = false;
-  downloadBtn.classList.add('btn-primary');
-  runBtn.classList.remove('btn-primary');
-
-  let applied = false;
-  downloadBtn.onclick = () => {
-    const filename = `labelslot-${sheet.id}-pos${pos}.pdf`;
-    downloadBytes(pdf, filename);
-    if (!applied) {
-      applied = true;
-      markUsedFromRun(sheet, report, usedBeforeRun);
-      // Clear the file list only now, not when the PDF was made: before Download, the files
-      // stay in place so a failed/retried download can be tried again without re-adding them.
-      // Clearing after means adding the next label can't accidentally reprint this one.
-      files = [];
-      renderFileList();
-      addReportLine(`Saved ${filename}.`);
-      addReportLine('Files cleared after download.');
-    }
-  };
+function rerunNow(): void {
+  changed();
+  if (timer !== undefined) clearTimeout(timer);
+  void doRun();
 }
 
 // ---- preview: render each output page and overlay the sheet's label boundaries ----
 const PREVIEW_DPI = 96;
 
-async function renderPreview(pdfBytes: Uint8Array, sheet: Sheet): Promise<void> {
-  previewPages.textContent = '';
+async function renderPreview(pdfBytes: Uint8Array, sheet: Sheet, seq: number): Promise<void> {
+  const frag = document.createDocumentFragment();
   const loadingTask = getDocument({ data: pdfBytes.slice() });
   const doc = await loadingTask.promise;
   const cssScale = PREVIEW_DPI / 72;
   const dpr = window.devicePixelRatio || 1;
-  const pxPerMm = PREVIEW_DPI / 25.4; // CSS px per mm - the overlay SVG's viewBox is in CSS px
-  const count = sheet.cols * sheet.rows;
+  const pxPerMm = PREVIEW_DPI / 25.4;
+  const count = sheetCount(sheet);
 
   try {
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i);
       try {
-        // Two viewports: render at device resolution for a crisp canvas, but size the canvas
-        // (and the overlay's viewBox) in CSS pixels so the mm->px overlay maths is unaffected
-        // by devicePixelRatio.
-        const cssViewport = page.getViewport({ scale: cssScale }); // honours the page's /Rotate
+        const cssViewport = page.getViewport({ scale: cssScale });
         const renderViewport = page.getViewport({ scale: cssScale * dpr });
         const cssW = Math.ceil(cssViewport.width);
         const cssH = Math.ceil(cssViewport.height);
-
-        // Only width is pinned; height is left to the CSS default of 'auto' so the browser
-        // scales it to match the canvas's intrinsic (bitmap) aspect ratio. A pinned height
-        // here would distort the image (and desync the overlay) once max-width:100% shrinks
-        // the displayed width below cssW, e.g. when the preview pane is narrower than 794px.
+        // Displayed size comes from CSS max-width/max-height; the browser keeps the aspect ratio.
         const canvas = document.createElement('canvas');
         canvas.width = Math.ceil(renderViewport.width);
         canvas.height = Math.ceil(renderViewport.height);
-        canvas.style.width = `${cssW}px`;
         await page.render({ viewport: renderViewport, canvas }).promise;
 
         const wrap = document.createElement('div');
         wrap.className = 'preview-page';
         wrap.appendChild(canvas);
-
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', `0 0 ${cssW} ${cssH}`);
+        const svg = svgEl('svg', { viewBox: `0 0 ${cssW} ${cssH}` });
         for (let pos = 1; pos <= count; pos++) {
           const box = labelBox(sheet, pos);
-          const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-          rect.setAttribute('x', String(box.x * pxPerMm));
-          rect.setAttribute('y', String(box.y * pxPerMm));
-          rect.setAttribute('width', String(box.w * pxPerMm));
-          rect.setAttribute('height', String(box.h * pxPerMm));
-          rect.classList.add('overlay-box');
-          svg.appendChild(rect);
+          svg.appendChild(svgEl('rect', { x: box.x * pxPerMm, y: box.y * pxPerMm, width: box.w * pxPerMm, height: box.h * pxPerMm }, 'overlay-box'));
         }
         wrap.appendChild(svg);
-        previewPages.appendChild(wrap);
+        frag.appendChild(wrap);
       } finally {
         page.cleanup();
       }
@@ -631,58 +519,133 @@ async function renderPreview(pdfBytes: Uint8Array, sheet: Sheet): Promise<void> 
   } finally {
     await loadingTask.destroy();
   }
+  if (seq !== changeSeq) return; // a newer change arrived while rendering: leave the current preview alone
+  previewPages.replaceChildren(frag);
   previewHint.hidden = true;
   previewPages.hidden = false;
 }
 
 // ---- run ----
-runBtn.addEventListener('click', () => void doRun());
-
 async function doRun(): Promise<void> {
-  hideError();
-  hideResult();
-  const runGeneration = resultGeneration;
-  if (files.length === 0) {
-    showError('Choose at least one PDF first.');
+  if (files.length === 0) return;
+  if (running) {
+    rerun = true;
+    return;
+  }
+  const seq = changeSeq;
+  const count = sheetCount(currentSheet);
+  const inputNames = files.map((f) => f.name);
+
+  if (willFill(usedPositions, count, 1).length === 0) {
+    showEmpty('error');
+    previewStatus.innerHTML = '&nbsp;';
+    showBanner('error', 'Every label on this sheet is marked as used.', [{ label: 'New sheet', run: newSheet }]);
     return;
   }
 
-  const count = sheetCount(currentSheet);
-  const pos = count === 1 ? 1 : selectedPos;
-  const align = alignSelect.value as Align;
-  const assumeRaw = assumePosInput.value.trim();
-  const assumePosition = assumeRaw === '' ? undefined : Number(assumeRaw);
-  const allowScale = allowScaleCheckbox.checked;
-  const nudge = { x: Number(nudgeXInput.value) || 0, y: Number(nudgeYInput.value) || 0 };
-
-  const usedBeforeRun = new Set(usedPositions);
+  running = true;
   const runSheet = currentSheet;
-  const inputNames = files.map((f) => f.name);
-  const runBtnLabel = runBtn.textContent;
-  runBtn.disabled = true;
-  runBtn.textContent = 'Working…';
+  const usedBefore = new Set(usedPositions);
+  const attemptedAssume = assumePosition;
   try {
     const { pdf, report } = await run(
       files.map((f) => f.bytes),
       {
         sheet: runSheet,
-        pos,
-        skip: count === 1 ? [] : [...usedPositions],
-        align,
-        nudge,
+        pos: 1, // free labels fill in order; used ones are skipped
+        skip: count === 1 ? [] : [...usedBefore],
+        align: alignSelect.value as Align,
+        nudge: { x: Number(nudgeXInput.value) || 0, y: Number(nudgeYInput.value) || 0 },
         allowScale,
-        assumePosition,
+        assumePosition: attemptedAssume,
         createCanvas: (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h }),
       },
     );
-    if (runGeneration !== resultGeneration) return; // a setting changed mid-run; discard
-    showResult(pdf, report, inputNames, runSheet, pos, usedBeforeRun);
-    await renderPreview(pdf, runSheet);
+    if (seq !== changeSeq) return;
+    await renderPreview(pdf, runSheet, seq);
+    if (seq !== changeSeq) return;
+    result = { pdf, report, sheet: runSheet, usedBefore };
+    hideBanners();
+    showNotices(report);
+    saveBtn.disabled = false;
+    previewStatus.innerHTML = '&nbsp;';
   } catch (err) {
-    if (runGeneration !== resultGeneration) return; // a setting changed mid-run; discard
-    showError(mapCliWording(err instanceof Error ? err.message : String(err), inputNames));
+    if (seq !== changeSeq) return;
+    const raw = err instanceof Error ? err.message : String(err);
+    const actions: Action[] = [];
+    if (isNoFreePosition(raw)) actions.push({ label: 'New sheet', run: newSheet });
+    if (isDetectionFailure(raw)) {
+      actions.push({
+        label: 'Retry, treating the label as if it sits top-left',
+        run: () => {
+          assumePosition = 1; // where the label sits on the SOURCE page (eBay: position 1)
+          rerunNow();
+        },
+      });
+      actions.push({
+        label: 'Shrink to fit — the barcode may not scan',
+        run: () => {
+          allowScale = true;
+          rerunNow();
+        },
+      });
+    }
+    showEmpty('error');
+    noticeBanner.hidden = true;
+    previewStatus.innerHTML = '&nbsp;';
+    showBanner('error', cliToUi(raw, inputNames), actions);
   } finally {
-    runBtn.disabled = false;
-    runBtn.textContent = runBtnLabel;
+    running = false;
+    if (rerun) {
+      rerun = false;
+      void doRun();
+    }
   }
 }
+
+function showNotices(report: PageReport[]): void {
+  const warnings = [...new Set(report.flatMap((r) => r.placement.warnings))];
+  const shrunk = warnings.filter((w) => w.startsWith('Shrunk'));
+  const other = warnings.filter((w) => !w.startsWith('Shrunk'));
+  const parts: string[] = [];
+  const actions: Action[] = [];
+  let bold = '';
+  if (shrunk.length > 0) {
+    bold = 'Label shrunk.';
+    parts.push(...shrunk);
+    actions.push({ label: "Don't shrink", run: () => { allowScale = false; rerunNow(); } });
+  }
+  if (assumePosition !== undefined) {
+    parts.push('Detection skipped: the label is being treated as sitting top-left on its page.');
+    actions.push({ label: 'Measure normally', run: () => { assumePosition = undefined; rerunNow(); } });
+  }
+  parts.push(...other);
+  if (parts.length > 0) showBanner('notice', parts.join('\n'), actions, bold);
+}
+
+// ---- save ----
+saveBtn.addEventListener('click', () => {
+  if (!result) return;
+  const { pdf, report, sheet, usedBefore } = result;
+  downloadBytes(pdf, `labelslot-${sheet.id}-${new Date().toISOString().slice(0, 10)}.pdf`);
+  const count = sheetCount(sheet);
+  let message: string;
+  if (count === 1) {
+    message = 'Saved. Print at 100% / Actual size, with scale-to-fit off in the printer driver.';
+  } else {
+    const after = nextUsed(usedBefore, report, count);
+    usedPositions = after;
+    saveUsed(sheet.id, after);
+    message = savedSummary(usedBefore, after, count);
+  }
+  // Clear the files: the used positions have moved on, so keeping them would make the preview
+  // re-place the same labels onto the next free positions and invite printing them twice.
+  files = [];
+  resetOverrides();
+  changed(); // empty file list: resets the preview and Save
+  renderFileList();
+  renderGrid();
+  saveMsg.textContent = `${message} Files cleared.`;
+});
+
+renderFileList();
