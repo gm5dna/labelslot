@@ -10,7 +10,7 @@ This file is the contract. Subagents start with no other context; anything they 
 2. **The only rotation allowed is an exact 90 degrees for a single-label target, done by setting the page's `/Rotate` attribute, never by transforming the content stream.** Arbitrary rotation is forbidden.
 3. **Centre the measured bbox in the target label.** Do not infer which position the input occupied and do not preserve its inset. `--align top-left` is the only alternative.
 4. **A measured bbox larger than the target label is a detection failure, not a large label.** Report it as such, with the measured size and the label size. A bbox covering half the page or more gets `INTEGRATED_MESSAGE` from `src/pipeline.ts`, verbatim.
-5. **Never silently produce a label that straddles a cut line.** If the bbox does not fit, fail. `--allow-scale` may shrink to fit but must print the scale factor and warn that shrinking the datamatrix can push its module size below what a 203 dpi print head resolves, producing a label that looks fine and will not scan.
+5. **Never silently produce a label that straddles a cut line.** If the bbox does not fit, fail. `--allow-scale` may shrink to fit (on a single-label target, in whichever of the two orientations needs the least shrink) but must print the scale factor and warn that shrinking the datamatrix can push its module size below what a 203 dpi print head resolves, producing a label that looks fine and will not scan.
 6. **Measure every page independently.** Do not assume page 2 is laid out like page 1.
 7. **All processing is local.** Nothing is uploaded anywhere. Label PDFs contain a customer's name and address. Never commit a real label; tests use `test/fixtures.ts`.
 8. **Output prints correctly only at 100% / "Actual size".** Sheet output: say so in the CLI output, the UI and the README. Thermal output: the driver's "scale to fit media" must be off.
@@ -55,7 +55,7 @@ Render the page with pdf.js at low resolution (default 72 dpi; 0.35 mm per pixel
 
 Return the bbox in mm relative to the MediaBox origin, plus the MediaBox itself. `null` bbox for a blank page.
 
-Refuse, with a clear message naming the page: a source page with `/Rotate ≠ 0`, or a CropBox that differs from the MediaBox. eBay and Click & Drop pages have neither; handling them is not worth the risk of a subtle offset. Check these with pdf-lib in the pipeline before measuring.
+Refuse, with a clear message naming the page: a source page with `/Rotate ≠ 0` (taken mod 360), a `/UserUnit ≠ 1`, or a CropBox that differs from the MediaBox. eBay and Click & Drop pages have neither; handling them is not worth the risk of a subtle offset. Check these with pdf-lib in the pipeline before measuring.
 
 For reference, a real eBay 2nd Class large-letter label measures 80.2 × 125.2 mm and sits 15.1 mm from the left edge and 16.4 mm from the top of the A4 page. `test/fixtures.ts` reproduces this as `REF_LABEL`. A real eBay "Bulk Labels" PDF (inspected 9 Sep 2026, kept out of the repo) is pdf-lib output: page 595 × 842 pt, MediaBox = CropBox at origin, `/Rotate` absent, one content stream that draws the label as a single Form XObject, no fonts on the page. Measured at 72 dpi it gives `{x: 14.8, y: 16.2, w: 80.8, h: 125.6}`, identical to the plain fixture. Embedding it therefore nests a form inside our form XObject; pdf-lib copies the resources, and that is fine.
 
@@ -66,9 +66,9 @@ For reference, a real eBay 2nd Class large-letter label measures 80.2 × 125.2 m
 `geometry.place(bbox, sheet, pos, {align, nudge, allowScale})` returns a `Placement {dx, dy, rotate, scale, warnings}`:
 
 - Target is `labelBox(sheet, pos)`. Centre by default; `top-left` aligns the bbox's top-left with the label's.
-- `nudge {x, y}` mm is added last: +x moves right, +y moves down.
+- `nudge {x, y}` mm is added last: +x moves right, +y moves down, as displayed. Under rotation the nudge is converted into the drawn space (`dx += nudge.y`, `dy -= nudge.x`).
 - If the bbox fits only when turned and `sheet.cols × sheet.rows === 1`, rotate 90. Then the output page as drawn is `sheet.page` with `w`/`h` swapped, and a label box `(X, Y, w, h)` on the displayed page sits in the drawn page at `x' = Y`, `y' = page.w − X − w`, `w' = h`, `h' = w` (a rotation, not a plain transpose; identical for symmetric margins); `dx`/`dy` are computed in that drawn space, and `transform.addOutputPage` sets the MediaBox to the swapped size and `/Rotate 90`. The printed page comes out in the media's orientation with the content turned. The CLI says that it rotated.
-- If the bbox does not fit either way: throw `PlacementError` naming the measured size and the label size, unless `allowScale`, in which case `scale = min(label.w / bbox.w, label.h / bbox.h)` (uniform, shrink only), centred, with the warning from Non-negotiable 5.
+- If the bbox does not fit either way: throw `PlacementError` naming the measured size and the label size, unless `allowScale`, in which case `scale = min(label.w / bbox.w, label.h / bbox.h)` (uniform, shrink only), centred, except that on a `cols × rows = 1` target the turned orientation (`min(label.h / bbox.w, label.w / bbox.h)`) is used, via `/Rotate 90` only, when it gives the larger scale (a 160 × 110 mm bbox on 6x4 scales 0.635 upright but 0.924 turned), with the warning from Non-negotiable 5.
 - Fit tolerance: a bbox up to 1 mm larger than the label in either dimension still counts as fitting (measurement is pixel-quantised and the border line of a label straddles its edge: the reference fixture measures 80.8 × 125.6 mm at 72 dpi for a drawn 80.2 × 125.2); anything beyond is a failure.
 
 `geometry.pdfTranslation(placement, srcMediaBox, drawnPageSize)` gives the points for `cm`:
@@ -82,6 +82,7 @@ ty = pt(out.h - src.h) - pt(dy) - pt(src.y)
 
 ## Output
 
+- Each source page is embedded with its form `/BBox` clipped to the measured (or assumed) bbox plus 1 mm, so an opaque page background cannot paint over labels already on the output page.
 - One PDF, pages sized to the sheet's page (A4 for the seeded sheets, regardless of the input's page size). Sheet target: fill positions in order from `--pos`, skipping any given as used on the first sheet, spilling onto further pages. Single-label target: one page per input page.
 - Thermal media box is exactly 288 × 432 pt (or 432 × 288 with `/Rotate 90`). No printer margin, no bleed.
 - The pipeline fails fast, writing nothing, on the first page that cannot be placed. Partial sheets are worse than no output.

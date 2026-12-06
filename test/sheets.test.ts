@@ -38,3 +38,11 @@ test('validateSheets: rejects missing/bad fields with a message naming sheet and
     /fit/,
   );
 });
+
+test('validateSheets: one-sided margin check, duplicate ids and aliases rejected', () => {
+  const base = { ...findSheet('ll04'), id: 'x', aliases: [] as string[] };
+  assert.doesNotThrow(() => validateSheets({ sheets: [{ ...base, marginLeft: 9 }] }));
+  assert.throws(() => validateSheets({ sheets: [{ ...base, marginLeft: 10 }] }), /does not fit/);
+  assert.throws(() => validateSheets({ sheets: [{ ...base, id: 'LL04' }, ...BUILTIN_SHEETS] }), /duplicates/);
+  assert.throws(() => validateSheets({ sheets: [{ ...base, aliases: ['L7169'] }, ...BUILTIN_SHEETS] }), /duplicates/);
+});

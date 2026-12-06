@@ -86,7 +86,7 @@ function hasImageXObject(doc: PDFDocument): boolean {
   return false;
 }
 
-test('no-scaling proof: XObject is Subtype Form, Matrix identity, BBox = source MediaBox, and its decoded stream contains the source content stream verbatim', async () => {
+test('no-scaling proof: XObject is Subtype Form, Matrix identity, BBox = label bbox + 1mm, and its decoded stream contains the source content stream verbatim', async () => {
   const srcBytes = await makeLabelPdf();
   // A second, independent load: reference content, untouched by embedPage's normalization.
   const srcRef = await PDFDocument.load(srcBytes);
@@ -98,7 +98,7 @@ test('no-scaling proof: XObject is Subtype Form, Matrix identity, BBox = source 
   const page = addOutputPage(doc, ll04, 0);
   const placement = place(REF_LABEL, ll04, 2);
   const srcBox: Box = { x: 0, y: 0, w: A4.w, h: A4.h };
-  await placePage(page, src, 0, placement, srcBox);
+  await placePage(page, src, 0, placement, srcBox, REF_LABEL);
 
   const bytes = await doc.save({ useObjectStreams: false });
   const reloaded = await PDFDocument.load(bytes);
@@ -111,7 +111,15 @@ test('no-scaling proof: XObject is Subtype Form, Matrix identity, BBox = source 
   assert.deepEqual(matrixVals, [1, 0, 0, 1, 0, 0]);
   const bbox = stream.dict.lookup(PDFName.of('BBox'), PDFArray);
   const bboxVals = [0, 1, 2, 3].map((i) => bbox.lookup(i, PDFNumber).asNumber());
-  assert.deepEqual(bboxVals, [refBox.x, refBox.y, refBox.x + refBox.width, refBox.y + refBox.height]);
+  // BBox = label bbox + 1mm, in source points (bottom-left origin, MediaBox origin included).
+  const k = 72 / 25.4;
+  const expectedBBox = [
+    refBox.x + (REF_LABEL.x - 1) * k,
+    refBox.y + refBox.height - (REF_LABEL.y + REF_LABEL.h + 1) * k,
+    refBox.x + (REF_LABEL.x + REF_LABEL.w + 1) * k,
+    refBox.y + refBox.height - (REF_LABEL.y - 1) * k,
+  ];
+  bboxVals.forEach((v, i) => assert.ok(Math.abs(v - expectedBBox[i]) < 1e-6, `BBox[${i}] ${v} != ${expectedBBox[i]}`));
 
   const xobjBytes = decodePDFRawStream(stream).decode();
   const idx = Buffer.from(xobjBytes).indexOf(Buffer.from(refContent));
@@ -154,7 +162,7 @@ for (const mediaBoxOffset of [{ x: 0, y: 0 }, { x: 10, y: 20 }]) {
     const out = await PDFDocument.create();
     const page = addOutputPage(out, ll04, 0);
     const placement = place(measured.bbox, ll04, 2);
-    await placePage(page, await PDFDocument.load(srcBytes), 0, placement, measured.page);
+    await placePage(page, await PDFDocument.load(srcBytes), 0, placement, measured.page, measured.bbox);
     const result = await measure(await out.save(), 0, { createCanvas });
     assert.ok(result.bbox);
     const target = labelBox(ll04, 2);
@@ -177,7 +185,7 @@ test('MediaBox offset: cm translation and BBox account for the source MediaBox o
   const page = addOutputPage(doc, ll04, 0);
   const placement = place(REF_LABEL, ll04, 2);
   const srcBox: Box = { x: 10, y: 20, w: A4.w, h: A4.h };
-  await placePage(page, src, 0, placement, srcBox);
+  await placePage(page, src, 0, placement, srcBox, REF_LABEL);
 
   const bytes = await doc.save({ useObjectStreams: false });
   const reloaded = await PDFDocument.load(bytes);
@@ -189,7 +197,15 @@ test('MediaBox offset: cm translation and BBox account for the source MediaBox o
   assert.deepEqual(matrixVals, [1, 0, 0, 1, 0, 0]);
   const bbox = stream.dict.lookup(PDFName.of('BBox'), PDFArray);
   const bboxVals = [0, 1, 2, 3].map((i) => bbox.lookup(i, PDFNumber).asNumber());
-  assert.deepEqual(bboxVals, [refBox.x, refBox.y, refBox.x + refBox.width, refBox.y + refBox.height]);
+  // BBox = label bbox + 1mm, in source points (bottom-left origin, MediaBox origin included).
+  const k = 72 / 25.4;
+  const expectedBBox = [
+    refBox.x + (REF_LABEL.x - 1) * k,
+    refBox.y + refBox.height - (REF_LABEL.y + REF_LABEL.h + 1) * k,
+    refBox.x + (REF_LABEL.x + REF_LABEL.w + 1) * k,
+    refBox.y + refBox.height - (REF_LABEL.y - 1) * k,
+  ];
+  bboxVals.forEach((v, i) => assert.ok(Math.abs(v - expectedBBox[i]) < 1e-6, `BBox[${i}] ${v} != ${expectedBBox[i]}`));
 
   const outContent = decodePageContent(outPage);
   const { matrices } = parseDrawPageContent(outContent);
@@ -236,7 +252,7 @@ test('scale path: --allow-scale draws the XObject with xScale/yScale = placement
   const placement = place({ x: 0, y: 0, w: 110, h: 160 }, sixByFour, 1, { allowScale: true });
   assert.ok(placement.scale < 1);
   const srcBox: Box = { x: 0, y: 0, w: A4.w, h: A4.h };
-  await placePage(page, src, 0, placement, srcBox);
+  await placePage(page, src, 0, placement, srcBox, REF_LABEL);
 
   const bytes = await doc.save({ useObjectStreams: false });
   const reloaded = await PDFDocument.load(bytes);
@@ -286,8 +302,8 @@ test('multi-page: two source pages placed on the same output page embed as two d
   const p1 = place(REF_LABEL, ll04, 1);
   const p2 = place(REF_LABEL, ll04, 2);
   const srcBox: Box = { x: 0, y: 0, w: A4.w, h: A4.h };
-  await placePage(page, src, 0, p1, srcBox);
-  await placePage(page, src, 1, p2, srcBox);
+  await placePage(page, src, 0, p1, srcBox, REF_LABEL);
+  await placePage(page, src, 1, p2, srcBox, REF_LABEL);
 
   const bytes = await doc.save({ useObjectStreams: false });
   const reloaded = await PDFDocument.load(bytes);

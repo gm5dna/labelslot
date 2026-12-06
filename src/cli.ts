@@ -33,6 +33,7 @@ Options:
   --pos N                  Starting position on the sheet, 1-based (default 1)
   --used N,N,...           Positions already used on the first sheet; they are skipped
   --assume-position N      Skip measurement; assume the input occupies position N
+                           (anything outside that position's box is dropped)
   --align centre|top-left  Alignment within the label (default centre)
   --nudge X,Y              Shift the placement by X,Y mm (+x right, +y down)
   --sheets FILE            Use sheet definitions from FILE instead of the bundled list
@@ -66,6 +67,11 @@ const OPTIONS = {
 function num(flag: string, s: string): number {
   const n = Number(s);
   if (!Number.isFinite(n)) throw new Error(`${flag} must be a number, got "${s}"`);
+  return n;
+}
+
+function positive(flag: string, n: number): number {
+  if (n <= 0) throw new Error(`${flag} must be greater than 0, got ${n}`);
   return n;
 }
 
@@ -162,7 +168,7 @@ export async function main(argv: string[]): Promise<number> {
       allowScale: !!values['allow-scale'],
       assumePosition:
         values['assume-position'] !== undefined ? num('--assume-position', values['assume-position']) : undefined,
-      dpi: values.dpi !== undefined ? num('--dpi', values.dpi) : undefined,
+      dpi: values.dpi !== undefined ? positive('--dpi', num('--dpi', values.dpi)) : undefined,
       createCanvas,
     };
 
