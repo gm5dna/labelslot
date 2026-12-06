@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-06
 
 - Web UI redesign:
   - Light theme with three numbered steps: label paper, labels left on this sheet, and your PDFs.
